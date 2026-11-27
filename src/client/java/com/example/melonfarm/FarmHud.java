@@ -56,7 +56,7 @@ public class FarmHud {
         double slicesPerMelon = MelonFarmClient.slicesPerMelon();
 
         // Header
-        MutableText header = MelonFarmClient.icon(MelonFarmClient.MELON_ICON).append(t(" Melon Farm", T_GOLD));
+        MutableText header = Text.empty().append(MelonFarmClient.icon(MelonFarmClient.MELON_ICON)).append(t(" Melon Farm", T_GOLD));
         if (MelonFarmClient.hasArea()) {
             header.append(MelonFarmClient.inArea ? t("  ● at farm", T_GREEN) : t("  ○ away", T_DARK));
         }
