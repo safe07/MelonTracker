@@ -56,7 +56,7 @@ public class FarmHud {
         double slicesPerMelon = MelonFarmClient.slicesPerMelon();
 
         // Header
-        MutableText header = t("Melon Farm", T_GOLD);
+        MutableText header = MelonFarmClient.icon(MelonFarmClient.MELON_ICON).append(t(" Melon Farm", T_GOLD));
         if (MelonFarmClient.hasArea()) {
             header.append(MelonFarmClient.inArea ? t("  ● at farm", T_GREEN) : t("  ○ away", T_DARK));
         }
@@ -87,19 +87,28 @@ public class FarmHud {
             lines.add(Line.text(t("Break a melon to start a session", T_DARK)));
         } else {
             long ms = System.currentTimeMillis() - MelonFarmClient.sessionStart;
-            double minutes = Math.max(ms / 60000.0, 0.5); // avoid silly numbers in the first seconds
+            boolean ready = MelonFarmClient.ratesReady();
+            double minutes = MelonFarmClient.sessionMinutes();
             double melonsPerMin = MelonFarmClient.sessionMelons / minutes;
-            slicesPerMin = MelonFarmClient.sessionSlices / minutes;
-            long bronzePerMin = MelonFarmClient.slicesToBronze(Math.round(slicesPerMin));
+            if (ready) slicesPerMin = MelonFarmClient.sessionSlices / minutes;
 
             lines.add(Line.text(t("Session ", T_AQUA).append(t(duration(ms / 1000), T_WHITE))));
-            lines.add(Line.text(t("Melons ", T_GRAY).append(t(n(MelonFarmClient.sessionMelons), T_WHITE))
-                    .append(t("  " + dec(melonsPerMin) + "/min", T_DARK))));
+            MutableText melons = t("Melons ", T_GRAY).append(t(n(MelonFarmClient.sessionMelons), T_WHITE));
+            if (ready) melons.append(t("  " + dec(melonsPerMin) + "/min", T_DARK));
+            lines.add(Line.text(melons));
             if (!compact) {
-                lines.add(Line.text(t("Slices ", T_GRAY).append(t(n(MelonFarmClient.sessionSlices), T_WHITE))
-                        .append(t("  " + dec(slicesPerMin) + "/min", T_DARK))));
+                MutableText slices = t("Slices ", T_GRAY).append(t(n(MelonFarmClient.sessionSlices), T_WHITE));
+                if (ready) slices.append(t("  " + dec(slicesPerMin) + "/min", T_DARK));
+                lines.add(Line.text(slices));
             }
-            lines.add(Line.text(t("Earning ", T_GRAY).append(MelonFarmClient.moneyText(bronzePerMin)).append(t(" /min", T_DARK))));
+            if (ready) {
+                long bronzePerMin = MelonFarmClient.slicesToBronze(Math.round(slicesPerMin));
+                lines.add(Line.text(t("Earning ", T_GRAY).append(MelonFarmClient.moneyText(bronzePerMin)).append(t(" /min", T_DARK))));
+            } else {
+                long left = Math.max(0, (MelonFarmClient.RATE_WARMUP_MS - ms + 999) / 1000);
+                String dots = ".".repeat((int) ((System.currentTimeMillis() / 400) % 4));
+                lines.add(Line.text(t("Gathering data" + dots, T_DARK).append(t("  averages in " + left + "s", T_GRAY))));
+            }
         }
         lines.add(Line.sep());
 
@@ -107,9 +116,9 @@ public class FarmHud {
         long todayBronze = MelonFarmClient.slicesToBronze(d.todaySlices);
         lines.add(Line.text(t("Today ", T_AQUA).append(MelonFarmClient.moneyText(todayBronze))
                 .append(t("  " + n(d.todayMelons) + " melons", T_DARK))));
-        lines.add(Line.text(nextCoin("Next silver ", MelonFarmClient.SILVER_COLOR, todayBronze, 64, slicesPerMelon, slicesPerMin)));
+        lines.add(Line.text(nextCoin(MelonFarmClient.SILVER_ICON, MelonFarmClient.SILVER_COLOR, todayBronze, 64, slicesPerMelon, slicesPerMin)));
         if (!compact) {
-            lines.add(Line.text(nextCoin("Next gold ", MelonFarmClient.GOLD_COLOR, todayBronze, 4096, slicesPerMelon, slicesPerMin)));
+            lines.add(Line.text(nextCoin(MelonFarmClient.GOLD_ICON, MelonFarmClient.GOLD_COLOR, todayBronze, 4096, slicesPerMelon, slicesPerMin)));
             lines.add(Line.text(t("Carrying ", T_GRAY).append(t(n(MelonFarmClient.slicesInInventory) + " slices  ", T_WHITE))
                     .append(MelonFarmClient.moneyText(MelonFarmClient.slicesToBronze(MelonFarmClient.slicesInInventory)))));
         }
@@ -125,11 +134,12 @@ public class FarmHud {
         drawPanel(ctx, client, lines, d);
     }
 
-    private static Text nextCoin(String label, int coinColor, long bronze, long coinSize, double slicesPerMelon, double slicesPerMin) {
+    private static Text nextCoin(char coinIcon, int coinColor, long bronze, long coinSize, double slicesPerMelon, double slicesPerMin) {
         long needBronze = coinSize - (bronze % coinSize);
         long needSlices = MelonFarmClient.bronzeToSlices(needBronze);
         long needMelons = (long) Math.ceil(needSlices / slicesPerMelon);
-        MutableText line = t(label, coinColor).append(t(n(needMelons) + " melons", T_WHITE));
+        MutableText line = t("Next ", coinColor).append(MelonFarmClient.icon(coinIcon))
+                .append(t("  " + n(needMelons) + " melons", T_WHITE));
         if (slicesPerMin > 0.1) line.append(t("  ~" + duration((long) (needSlices / slicesPerMin * 60)), T_DARK));
         return line;
     }
@@ -264,9 +274,8 @@ public class FarmHud {
     }
 
     private static String moneyEta(long have, long target) {
-        if (MelonFarmClient.sessionStart == 0) return "";
-        double minutes = Math.max((System.currentTimeMillis() - MelonFarmClient.sessionStart) / 60000.0, 0.5);
-        double slicesPerMin = MelonFarmClient.sessionSlices / minutes;
+        if (!MelonFarmClient.ratesReady()) return "";
+        double slicesPerMin = MelonFarmClient.sessionSlices / MelonFarmClient.sessionMinutes();
         if (slicesPerMin < 0.1) return "";
         long needSlices = MelonFarmClient.bronzeToSlices(target - have);
         return "  ~" + duration((long) (needSlices / slicesPerMin * 60)) + " left";

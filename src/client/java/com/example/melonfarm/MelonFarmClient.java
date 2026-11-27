@@ -47,6 +47,15 @@ public class MelonFarmClient implements ClientModInitializer {
     public static final int SILVER_COLOR = 0xDDDDDD;
     public static final int BRONZE_COLOR = 0xE08A4A;
 
+    public static final long RATE_WARMUP_MS = 60 * 1000;          // averages need 1 min of data
+
+    // Custom font with pixel icons: gold, silver, bronze coin, melon slice
+    public static final Identifier ICON_FONT = Identifier.of("melonfarm", "icons");
+    public static final char GOLD_ICON = '\uE000';
+    public static final char SILVER_ICON = '\uE001';
+    public static final char BRONZE_ICON = '\uE002';
+    public static final char MELON_ICON = '\uE003';
+
     public static FarmConfig config;
     public static String serverKey = null;
 
@@ -214,7 +223,7 @@ public class MelonFarmClient implements ClientModInitializer {
             d.timeGoal.progress++;
             if (d.timeGoal.progress >= d.timeGoal.target * 60 * 20) {
                 d.timeGoal.completed = true;
-                goalComplete(client, d.timeGoal.target + " minutes at the farm");
+                goalComplete(client, Text.literal(d.timeGoal.target + " minutes at the farm"));
             }
         }
 
@@ -278,13 +287,15 @@ public class MelonFarmClient implements ClientModInitializer {
 
         // Coin milestones (based on today's total)
         if (bronzeAfter / 4096 > bronzeBefore / 4096) {
-            showTitle(client, Text.literal("+1 Gold!").withColor(GOLD_COLOR).formatted(Formatting.BOLD),
+            showTitle(client, Text.literal("+1 ").withColor(GOLD_COLOR).formatted(Formatting.BOLD)
+                            .append(icon(GOLD_ICON)).append(Text.literal(" Gold!").withColor(GOLD_COLOR).formatted(Formatting.BOLD)),
                     Text.literal("Today: ").formatted(Formatting.GRAY).append(moneyText(bronzeAfter)));
             playSound(client, SoundEvents.ENTITY_PLAYER_LEVELUP, 0.9f, 1.0f);
             playSound(client, SoundEvents.ENTITY_FIREWORK_ROCKET_TWINKLE, 1.0f, 0.8f);
         } else if (bronzeAfter / 64 > bronzeBefore / 64) {
             if (client.inGameHud != null) {
-                client.inGameHud.setOverlayMessage(Text.literal("+1 Silver  ").withColor(SILVER_COLOR)
+                client.inGameHud.setOverlayMessage(Text.literal("+1 ").withColor(SILVER_COLOR).append(icon(SILVER_ICON))
+                        .append(Text.literal(" Silver  ").withColor(SILVER_COLOR))
                         .append(Text.literal("(today: ").formatted(Formatting.GRAY))
                         .append(moneyText(bronzeAfter))
                         .append(Text.literal(")").formatted(Formatting.GRAY)), false);
@@ -297,18 +308,18 @@ public class MelonFarmClient implements ClientModInitializer {
             d.moneyGoal.progress += n;
             if (slicesToBronze(d.moneyGoal.progress) >= d.moneyGoal.target) {
                 d.moneyGoal.completed = true;
-                goalComplete(client, "Earned " + formatMoney(d.moneyGoal.target));
+                goalComplete(client, Text.literal("Earned ").append(moneyText(d.moneyGoal.target)));
             }
         }
     }
 
-    private static void goalComplete(MinecraftClient client, String what) {
+    private static void goalComplete(MinecraftClient client, Text what) {
         showTitle(client, Text.literal("Goal Complete!").formatted(Formatting.GOLD, Formatting.BOLD),
-                Text.literal(what).formatted(Formatting.GREEN));
+                Text.empty().formatted(Formatting.GREEN).append(what));
         playSound(client, SoundEvents.UI_TOAST_CHALLENGE_COMPLETE, 1.0f, 1.0f);
         if (client.player != null) {
             client.player.sendMessage(Text.literal("[Melon Farm] ").formatted(Formatting.GOLD)
-                    .append(Text.literal("Goal complete: " + what).formatted(Formatting.GREEN)), false);
+                    .append(Text.literal("Goal complete: ").formatted(Formatting.GREEN)).append(what), false);
         }
     }
 
@@ -500,15 +511,29 @@ public class MelonFarmClient implements ClientModInitializer {
         return sb.toString();
     }
 
-    /** Colored money: gold in yellow, silver in white-gray, bronze in copper. */
+    /** A pixel icon from the mod's font. Drawn white so the icon keeps its own colors. */
+    public static MutableText icon(char c) {
+        return Text.literal(String.valueOf(c)).styled(st -> st.withFont(ICON_FONT).withColor(0xFFFFFF).withBold(false));
+    }
+
+    /** Money with coin icons, e.g. 1(gold) 5(silver) 12(bronze). */
     public static MutableText moneyText(long bronze) {
         long gold = bronze / 4096;
         long silver = (bronze / 64) % 64;
         long b = bronze % 64;
         MutableText t = Text.empty();
-        if (gold > 0) t.append(Text.literal(gold + "g ").withColor(GOLD_COLOR));
-        if (gold > 0 || silver > 0) t.append(Text.literal(silver + "s ").withColor(SILVER_COLOR));
-        t.append(Text.literal(b + "b").withColor(BRONZE_COLOR));
+        if (gold > 0) t.append(Text.literal(String.valueOf(gold)).withColor(GOLD_COLOR)).append(icon(GOLD_ICON)).append(" ");
+        if (gold > 0 || silver > 0) t.append(Text.literal(String.valueOf(silver)).withColor(SILVER_COLOR)).append(icon(SILVER_ICON)).append(" ");
+        t.append(Text.literal(String.valueOf(b)).withColor(BRONZE_COLOR)).append(icon(BRONZE_ICON));
         return t;
+    }
+
+    /** True once the session has a full minute of data, so per-minute averages are realistic. */
+    public static boolean ratesReady() {
+        return sessionStart != 0 && System.currentTimeMillis() - sessionStart >= RATE_WARMUP_MS;
+    }
+
+    public static double sessionMinutes() {
+        return Math.max((System.currentTimeMillis() - sessionStart) / 60000.0, 1.0);
     }
 }
