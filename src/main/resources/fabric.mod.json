@@ -1,0 +1,19 @@
+{
+  "schemaVersion": 1,
+  "id": "melonfarm",
+  "version": "${version}",
+  "name": "Melon Farm Stats",
+  "description": "HUD for tracking your melon farm: ready melons, harvest rates, earnings, goals and tool info. J = settings, H = toggle HUD.",
+  "authors": ["You"],
+  "license": "MIT",
+  "environment": "client",
+  "entrypoints": {
+    "client": ["com.example.melonfarm.MelonFarmClient"]
+  },
+  "depends": {
+    "fabricloader": ">=0.17.2",
+    "minecraft": "~1.21.8",
+    "java": ">=21",
+    "fabric-api": "*"
+  }
+}
