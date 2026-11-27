@@ -34,6 +34,8 @@ public class FarmConfig {
         public long todaySlices;
 
         public int bestStemCount; // most stems ever seen in the area, for "missing stems"
+        public Map<String, Integer> layerMax = new HashMap<>();    // layer Y -> most ready melons seen
+        public Map<String, long[]> yieldByFortune = new HashMap<>(); // fortune level -> {melons, slices}
 
         public Goal moneyGoal;    // null = no goal
         public Goal timeGoal;
@@ -43,6 +45,7 @@ public class FarmConfig {
     public boolean hudOnLeft = false;
     public boolean compact = false;
     public int goalBarPosition = 0; // 0 = top, 1 = lower, 2 = lowest
+    public boolean soundsEnabled = true;
 
     public Map<String, ServerData> servers = new HashMap<>();
 

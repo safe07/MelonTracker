@@ -4,10 +4,9 @@ import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.font.TextRenderer;
 import net.minecraft.client.gui.DrawContext;
 import net.minecraft.client.render.RenderTickCounter;
-import net.minecraft.component.DataComponentTypes;
-import net.minecraft.component.type.ItemEnchantmentsComponent;
-import net.minecraft.enchantment.Enchantments;
 import net.minecraft.item.ItemStack;
+import net.minecraft.text.MutableText;
+import net.minecraft.text.Text;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -15,18 +14,26 @@ import java.util.Map;
 
 public class FarmHud {
 
-    // Colors are ARGB (the leading FF is opacity).
-    private static final int WHITE = 0xFFFFFFFF;
-    private static final int GRAY = 0xFFAAAAAA;
-    private static final int GREEN = 0xFF55FF55;
-    private static final int LIME = 0xFFA4E05A;
-    private static final int GOLD = 0xFFFFAA00;
-    private static final int YELLOW = 0xFFFFFF55;
-    private static final int RED = 0xFFFF5555;
-    private static final int AQUA = 0xFF55FFFF;
-    private static final int PANEL = 0x90000000;
+    // Text colors (RGB, used inside Text styles)
+    private static final int T_WHITE = 0xFFFFFF;
+    private static final int T_GRAY = 0xA8A8A8;
+    private static final int T_DARK = 0x707070;
+    private static final int T_GREEN = 0x6EE06E;
+    private static final int T_LIME = 0xA4E05A;
+    private static final int T_GOLD = 0xFFAA00;
+    private static final int T_AQUA = 0x6ED8F0;
+    private static final int T_YELLOW = 0xFFE066;
 
-    private record Line(String text, int color) {}
+    // Drawing colors (ARGB, the leading byte is opacity)
+    private static final int WHITE = 0xFFFFFFFF;
+
+    private enum Kind { TEXT, SEPARATOR, LAYERS }
+
+    private record Line(Kind kind, Text text) {
+        static Line text(Text t) { return new Line(Kind.TEXT, t); }
+        static Line sep() { return new Line(Kind.SEPARATOR, Text.empty()); }
+        static Line layers() { return new Line(Kind.LAYERS, Text.empty()); }
+    }
 
     public static void render(DrawContext ctx, RenderTickCounter tickCounter) {
         MinecraftClient client = MinecraftClient.getInstance();
@@ -39,150 +46,188 @@ public class FarmHud {
         renderPanel(ctx, client, d);
     }
 
+    private static MutableText t(String s, int color) { return Text.literal(s).withColor(color); }
+
     // ------------------------------------------------------------------ panel
 
     private static void renderPanel(DrawContext ctx, MinecraftClient client, FarmConfig.ServerData d) {
         boolean compact = MelonFarmClient.config.compact;
         List<Line> lines = new ArrayList<>();
+        double slicesPerMelon = MelonFarmClient.slicesPerMelon();
 
-        double slicesPerMelon = d.lifetimeMelons >= 5 ? (double) d.lifetimeSlices / d.lifetimeMelons : 5.0;
-
-        lines.add(new Line("Melon Farm", GOLD));
-
-        if (!MelonFarmClient.hasArea()) {
-            lines.add(new Line("No farm area set", RED));
-            lines.add(new Line("Press J to set the corners", GRAY));
-        } else {
-            lines.add(MelonFarmClient.inArea ? new Line("At farm", GREEN) : new Line("Away from farm", GRAY));
-
-            // Ready melons
-            if (MelonFarmClient.scanReady) {
-                long readySlices = Math.round(MelonFarmClient.readyMelons * slicesPerMelon);
-                lines.add(new Line("Ready: " + n(MelonFarmClient.readyMelons) + " melons (~"
-                        + MelonFarmClient.formatMoney(MelonFarmClient.slicesToBronze(readySlices)) + ")", LIME));
-                if (!compact && !MelonFarmClient.layerMelons.isEmpty() && MelonFarmClient.layerMelons.size() <= 8) {
-                    StringBuilder sb = new StringBuilder();
-                    int i = 1;
-                    for (Map.Entry<Integer, Integer> e : MelonFarmClient.layerMelons.entrySet()) {
-                        if (sb.length() > 0) sb.append("  ");
-                        sb.append("L").append(i++).append(": ").append(n(e.getValue()));
-                    }
-                    lines.add(new Line(sb.toString(), GRAY));
-                }
-                int missing = d.bestStemCount - MelonFarmClient.stemCount;
-                if (missing > 0) lines.add(new Line("Missing stems: " + n(missing), YELLOW));
-            } else {
-                lines.add(new Line("Scanning farm...", GRAY));
-            }
+        // Header
+        MutableText header = t("Melon Farm", T_GOLD);
+        if (MelonFarmClient.hasArea()) {
+            header.append(MelonFarmClient.inArea ? t("  ● at farm", T_GREEN) : t("  ○ away", T_DARK));
         }
+        lines.add(Line.text(header));
+        lines.add(Line.sep());
+
+        // Farm
+        if (!MelonFarmClient.hasArea()) {
+            lines.add(Line.text(t("No farm area set", 0xFF7070)));
+            lines.add(Line.text(t("Press J to set the corners", T_GRAY)));
+        } else if (!MelonFarmClient.scanReady) {
+            lines.add(Line.text(t("Scanning farm...", T_GRAY)));
+        } else {
+            long readySlices = Math.round(MelonFarmClient.readyMelons * slicesPerMelon);
+            lines.add(Line.text(t("Ready ", T_GRAY).append(t(n(MelonFarmClient.readyMelons), T_LIME))
+                    .append(t("  ≈ ", T_DARK)).append(MelonFarmClient.moneyText(MelonFarmClient.slicesToBronze(readySlices)))));
+            if (!compact && !MelonFarmClient.layerMelons.isEmpty() && MelonFarmClient.layerMelons.size() <= 16) {
+                lines.add(Line.layers());
+            }
+            int missing = d.bestStemCount - MelonFarmClient.stemCount;
+            if (missing > 0) lines.add(Line.text(t("Missing stems ", T_GRAY).append(t(n(missing), T_YELLOW))));
+        }
+        lines.add(Line.sep());
 
         // Session
-        lines.add(new Line("", WHITE));
+        double slicesPerMin = 0;
         if (MelonFarmClient.sessionStart == 0) {
-            lines.add(new Line("Session: break a melon to start", GRAY));
+            lines.add(Line.text(t("Break a melon to start a session", T_DARK)));
         } else {
             long ms = System.currentTimeMillis() - MelonFarmClient.sessionStart;
             double minutes = Math.max(ms / 60000.0, 0.5); // avoid silly numbers in the first seconds
             double melonsPerMin = MelonFarmClient.sessionMelons / minutes;
-            double slicesPerMin = MelonFarmClient.sessionSlices / minutes;
-            long bronzePerHour = MelonFarmClient.slicesToBronze(Math.round(slicesPerMin * 60));
+            slicesPerMin = MelonFarmClient.sessionSlices / minutes;
+            long bronzePerMin = MelonFarmClient.slicesToBronze(Math.round(slicesPerMin));
 
-            lines.add(new Line("Session " + duration(ms / 1000), AQUA));
-            lines.add(new Line("Melons: " + n(MelonFarmClient.sessionMelons)
-                    + "  (" + dec(melonsPerMin) + "/min, " + n(Math.round(melonsPerMin * 60)) + "/hr)", WHITE));
+            lines.add(Line.text(t("Session ", T_AQUA).append(t(duration(ms / 1000), T_WHITE))));
+            lines.add(Line.text(t("Melons ", T_GRAY).append(t(n(MelonFarmClient.sessionMelons), T_WHITE))
+                    .append(t("  " + dec(melonsPerMin) + "/min", T_DARK))));
             if (!compact) {
-                lines.add(new Line("Slices: " + n(MelonFarmClient.sessionSlices)
-                        + "  (" + dec(slicesPerMin) + "/min, " + n(Math.round(slicesPerMin * 60)) + "/hr)", WHITE));
+                lines.add(Line.text(t("Slices ", T_GRAY).append(t(n(MelonFarmClient.sessionSlices), T_WHITE))
+                        .append(t("  " + dec(slicesPerMin) + "/min", T_DARK))));
             }
-            lines.add(new Line("Earning: " + MelonFarmClient.formatMoney(bronzePerHour) + " /hr", GOLD));
+            lines.add(Line.text(t("Earning ", T_GRAY).append(MelonFarmClient.moneyText(bronzePerMin)).append(t(" /min", T_DARK))));
         }
+        lines.add(Line.sep());
 
-        // Today
-        lines.add(new Line("", WHITE));
+        // Today + next coins
         long todayBronze = MelonFarmClient.slicesToBronze(d.todaySlices);
-        lines.add(new Line("Today: " + MelonFarmClient.formatMoney(todayBronze)
-                + "  (" + n(d.todayMelons) + " melons)", AQUA));
-
-        // Next silver / gold, based on today's total
-        double slicesPerMinNow = 0;
-        if (MelonFarmClient.sessionStart != 0) {
-            double minutes = Math.max((System.currentTimeMillis() - MelonFarmClient.sessionStart) / 60000.0, 0.5);
-            slicesPerMinNow = MelonFarmClient.sessionSlices / minutes;
-        }
-        lines.add(nextCoinLine("Next Silver", todayBronze, 64, slicesPerMelon, slicesPerMinNow));
-        if (!compact) lines.add(nextCoinLine("Next Gold", todayBronze, 4096, slicesPerMelon, slicesPerMinNow));
-
+        lines.add(Line.text(t("Today ", T_AQUA).append(MelonFarmClient.moneyText(todayBronze))
+                .append(t("  " + n(d.todayMelons) + " melons", T_DARK))));
+        lines.add(Line.text(nextCoin("Next silver ", MelonFarmClient.SILVER_COLOR, todayBronze, 64, slicesPerMelon, slicesPerMin)));
         if (!compact) {
-            lines.add(new Line("Carrying: " + n(MelonFarmClient.slicesInInventory) + " slices = "
-                    + MelonFarmClient.formatMoney(MelonFarmClient.slicesToBronze(MelonFarmClient.slicesInInventory)), GRAY));
-            lines.add(new Line(dec(slicesPerMelon) + " slices per melon"
-                    + (d.lifetimeMelons >= 5 ? "" : " (estimate)"), GRAY));
+            lines.add(Line.text(nextCoin("Next gold ", MelonFarmClient.GOLD_COLOR, todayBronze, 4096, slicesPerMelon, slicesPerMin)));
+            lines.add(Line.text(t("Carrying ", T_GRAY).append(t(n(MelonFarmClient.slicesInInventory) + " slices  ", T_WHITE))
+                    .append(MelonFarmClient.moneyText(MelonFarmClient.slicesToBronze(MelonFarmClient.slicesInInventory)))));
         }
+        lines.add(Line.sep());
 
         // Tool
-        lines.add(new Line("", WHITE));
-        addToolLines(lines, client.player.getMainHandStack());
+        ItemStack tool = client.player.getMainHandStack();
+        lines.add(Line.text(t("Tool ", T_GRAY).append(tool.isEmpty() ? t("empty hand", T_DARK)
+                : tool.getName().copy().withColor(T_WHITE))
+                .append(compact ? Text.empty() : t("  " + dec(slicesPerMelon) + " slices/melon"
+                        + (MelonFarmClient.slicesPerMelonMeasured() ? "" : "*"), T_DARK))));
 
-        if (MelonFarmClient.inventoryFull) {
-            boolean flash = (System.currentTimeMillis() / 500) % 2 == 0;
-            lines.add(new Line("! INVENTORY FULL !", flash ? RED : YELLOW));
-        }
-
-        drawPanel(ctx, client.textRenderer, lines);
+        drawPanel(ctx, client, lines, d);
     }
 
-    private static Line nextCoinLine(String label, long bronze, long coinSize, double slicesPerMelon, double slicesPerMin) {
+    private static Text nextCoin(String label, int coinColor, long bronze, long coinSize, double slicesPerMelon, double slicesPerMin) {
         long needBronze = coinSize - (bronze % coinSize);
         long needSlices = MelonFarmClient.bronzeToSlices(needBronze);
         long needMelons = (long) Math.ceil(needSlices / slicesPerMelon);
-        String eta = slicesPerMin > 0.1 ? ", ~" + duration((long) (needSlices / slicesPerMin * 60)) : "";
-        return new Line(label + ": " + n(needMelons) + " melons" + eta, WHITE);
+        MutableText line = t(label, coinColor).append(t(n(needMelons) + " melons", T_WHITE));
+        if (slicesPerMin > 0.1) line.append(t("  ~" + duration((long) (needSlices / slicesPerMin * 60)), T_DARK));
+        return line;
     }
 
-    private static void addToolLines(List<Line> lines, ItemStack stack) {
-        if (stack.isEmpty()) {
-            lines.add(new Line("Tool: empty hand", GRAY));
-            return;
-        }
-        lines.add(new Line("Tool: " + stack.getName().getString(), WHITE));
+    // ------------------------------------------------------------ drawing
 
-        int fortune = 0, efficiency = 0;
-        ItemEnchantmentsComponent ench = stack.getOrDefault(DataComponentTypes.ENCHANTMENTS, ItemEnchantmentsComponent.DEFAULT);
-        for (var e : ench.getEnchantmentEntries()) {
-            if (e.getKey().matchesKey(Enchantments.FORTUNE)) fortune = e.getIntValue();
-            if (e.getKey().matchesKey(Enchantments.EFFICIENCY)) efficiency = e.getIntValue();
-        }
-        lines.add(new Line("Efficiency: " + (efficiency > 0 ? roman(efficiency) : "none")
-                + "   Fortune: " + (fortune > 0 ? roman(fortune) : "none"),
-                fortune > 0 ? GREEN : GRAY));
+    private static final int LINE_H = 10;
+    private static final int SEP_H = 5;
+    private static final int BAR_W = 6, BAR_GAP = 2, BAR_H = 8;
 
-        if (stack.isDamageable()) {
-            int max = stack.getMaxDamage();
-            int left = max - stack.getDamage();
-            double pct = (double) left / max;
-            int color = pct < 0.1 ? RED : pct < 0.25 ? YELLOW : GRAY;
-            lines.add(new Line("Durability: " + n(left) + " / " + n(max) + (pct < 0.1 ? "  REPAIR SOON" : ""), color));
-        }
+    private static int layersWidth(TextRenderer tr) {
+        int count = MelonFarmClient.layerMelons.size();
+        return tr.getWidth("Layers ") + count * (BAR_W + BAR_GAP);
     }
 
-    private static void drawPanel(DrawContext ctx, TextRenderer tr, List<Line> lines) {
-        int lineH = 10;
-        int pad = 4;
-        int width = 0;
-        for (Line l : lines) width = Math.max(width, tr.getWidth(l.text()));
-        int panelW = width + pad * 2;
-        int panelH = lines.size() * lineH + pad * 2 - 2;
+    private static void drawPanel(DrawContext ctx, MinecraftClient client, List<Line> lines, FarmConfig.ServerData d) {
+        TextRenderer tr = client.textRenderer;
+        int w = 0, h = 0;
+        for (Line l : lines) {
+            switch (l.kind()) {
+                case TEXT -> { w = Math.max(w, tr.getWidth(l.text())); h += LINE_H; }
+                case SEPARATOR -> h += SEP_H;
+                case LAYERS -> { w = Math.max(w, layersWidth(tr)); h += LINE_H; }
+            }
+        }
+        h -= 1;
 
         int screenW = ctx.getScaledWindowWidth();
         int screenH = ctx.getScaledWindowHeight();
-        int x = MelonFarmClient.config.hudOnLeft ? 4 : screenW - panelW - 4;
-        int y = Math.max(4, (screenH - panelH) / 2);
+        int x = MelonFarmClient.config.hudOnLeft ? 8 : screenW - w - 8;
+        int y = Math.max(8, (screenH - h) / 2);
 
-        ctx.fill(x, y, x + panelW, y + panelH, PANEL);
-        int ty = y + pad;
+        drawTooltipBox(ctx, x, y, w, h);
+
+        int ty = y;
         for (Line l : lines) {
-            if (!l.text().isEmpty()) ctx.drawTextWithShadow(tr, l.text(), x + pad, ty, l.color());
-            ty += lineH;
+            switch (l.kind()) {
+                case TEXT -> {
+                    ctx.drawTextWithShadow(tr, l.text(), x, ty, WHITE);
+                    ty += LINE_H;
+                }
+                case SEPARATOR -> {
+                    ctx.fill(x, ty + 1, x + w, ty + 2, 0x30FFFFFF);
+                    ty += SEP_H;
+                }
+                case LAYERS -> {
+                    drawLayerBars(ctx, client, tr, x, ty, d);
+                    ty += LINE_H;
+                }
+            }
+        }
+    }
+
+    /** Vanilla-style tooltip background: dark purple-black with a purple gradient frame. */
+    private static void drawTooltipBox(DrawContext ctx, int x, int y, int w, int h) {
+        int bg = 0xF0100010;
+        int borderTop = 0x505000FF;
+        int borderBottom = 0x5028007F;
+        int x1 = x - 3, y1 = y - 3, x2 = x + w + 3, y2 = y + h + 3;
+
+        ctx.fill(x1, y1 - 1, x2, y1, bg);       // top edge
+        ctx.fill(x1, y2, x2, y2 + 1, bg);       // bottom edge
+        ctx.fill(x1, y1, x2, y2, bg);           // body
+        ctx.fill(x1 - 1, y1, x1, y2, bg);       // left edge
+        ctx.fill(x2, y1, x2 + 1, y2, bg);       // right edge
+
+        ctx.fillGradient(x1, y1 + 1, x1 + 1, y2 - 1, borderTop, borderBottom); // left frame
+        ctx.fillGradient(x2 - 1, y1 + 1, x2, y2 - 1, borderTop, borderBottom); // right frame
+        ctx.fill(x1, y1, x2, y1 + 1, borderTop);                               // top frame
+        ctx.fill(x1, y2 - 1, x2, y2, borderBottom);                            // bottom frame
+    }
+
+    /** One small bar per layer, filled by how ready that layer is. Your current layer gets a white outline. */
+    private static void drawLayerBars(DrawContext ctx, MinecraftClient client, TextRenderer tr, int x, int y, FarmConfig.ServerData d) {
+        ctx.drawTextWithShadow(tr, t("Layers ", T_GRAY), x, y, WHITE);
+        int bx = x + tr.getWidth("Layers ");
+        int by = y;
+
+        int playerY = client.player.getBlockPos().getY();
+        Integer currentLayer = null;
+        int bestDist = 3;
+        for (Integer ly : MelonFarmClient.layerMelons.keySet()) {
+            int dist = Math.abs(ly - playerY);
+            if (dist < bestDist) { bestDist = dist; currentLayer = ly; }
+        }
+
+        for (Map.Entry<Integer, Integer> e : MelonFarmClient.layerMelons.entrySet()) {
+            int max = Math.max(1, d.layerMax.getOrDefault(String.valueOf(e.getKey()), e.getValue()));
+            double pct = Math.min(1.0, (double) e.getValue() / max);
+            int color = pct >= 0.9 ? 0xFF6EE06E : pct >= 0.5 ? 0xFFFFE066 : 0xFFFF6E6E;
+
+            if (e.getKey().equals(currentLayer)) {
+                ctx.fill(bx - 1, by - 1, bx + BAR_W + 1, by + BAR_H + 1, 0xFFFFFFFF);
+            }
+            ctx.fill(bx, by, bx + BAR_W, by + BAR_H, 0xFF2A2A2A);
+            int fillH = (int) Math.round(BAR_H * pct);
+            if (fillH > 0) ctx.fill(bx, by + BAR_H - fillH, bx + BAR_W, by + BAR_H, color);
+            bx += BAR_W + BAR_GAP;
         }
     }
 
@@ -198,10 +243,11 @@ public class FarmHud {
             long have = MelonFarmClient.slicesToBronze(d.moneyGoal.progress);
             long target = Math.max(1, d.moneyGoal.target);
             double frac = Math.min(1.0, (double) have / target);
-            String title = d.moneyGoal.completed
-                    ? "Money goal complete: " + MelonFarmClient.formatMoney(target) + "!"
-                    : "Money goal: " + MelonFarmClient.formatMoney(Math.min(have, target)) + " / "
-                      + MelonFarmClient.formatMoney(target) + "  (" + (int) (frac * 100) + "%)" + moneyEta(have, target);
+            Text title = d.moneyGoal.completed
+                    ? t("Money goal complete: ", T_GOLD).append(MelonFarmClient.moneyText(target))
+                    : t("Money goal  ", T_WHITE).append(MelonFarmClient.moneyText(Math.min(have, target)))
+                      .append(t(" / ", T_GRAY)).append(MelonFarmClient.moneyText(target))
+                      .append(t("  " + (int) (frac * 100) + "%" + moneyEta(have, target), T_GRAY));
             drawBar(ctx, client.textRenderer, y, title, frac, d.moneyGoal.completed, 0xFF7CD33A, 0xFF3E8A1A);
             y += 20;
         }
@@ -209,10 +255,10 @@ public class FarmHud {
             long targetTicks = Math.max(1, d.timeGoal.target * 60 * 20);
             double frac = Math.min(1.0, (double) d.timeGoal.progress / targetTicks);
             long secsDone = d.timeGoal.progress / 20;
-            String title = d.timeGoal.completed
-                    ? "Time goal complete: " + d.timeGoal.target + " min!"
-                    : "Time goal: " + duration(secsDone) + " / " + duration(d.timeGoal.target * 60)
-                      + "  (" + (int) (frac * 100) + "%)";
+            Text title = d.timeGoal.completed
+                    ? t("Time goal complete: " + d.timeGoal.target + " min", T_GOLD)
+                    : t("Time goal  ", T_WHITE).append(t(duration(secsDone) + " / " + duration(d.timeGoal.target * 60), T_WHITE))
+                      .append(t("  " + (int) (frac * 100) + "%", T_GRAY));
             drawBar(ctx, client.textRenderer, y, title, frac, d.timeGoal.completed, 0xFF55C8FF, 0xFF1F6FA8);
         }
     }
@@ -227,12 +273,12 @@ public class FarmHud {
     }
 
     /** Boss-bar style: title above a 182px bar, centered at the top. */
-    private static void drawBar(DrawContext ctx, TextRenderer tr, int y, String title, double frac,
+    private static void drawBar(DrawContext ctx, TextRenderer tr, int y, Text title, double frac,
                                 boolean done, int topColor, int bottomColor) {
         int w = 182, h = 5;
         int cx = ctx.getScaledWindowWidth() / 2;
         int x = cx - w / 2;
-        ctx.drawCenteredTextWithShadow(tr, title, cx, y, done ? GOLD : WHITE);
+        ctx.drawCenteredTextWithShadow(tr, title, cx, y, WHITE);
         int by = y + 10;
         ctx.fill(x - 1, by - 1, x + w + 1, by + h + 1, 0xFF000000);
         ctx.fill(x, by, x + w, by + h, 0xFF3A3A3A);
@@ -256,10 +302,5 @@ public class FarmHud {
         if (h > 0) return h + "h " + m + "m";
         if (m > 0) return m + "m " + s + "s";
         return s + "s";
-    }
-
-    private static String roman(int v) {
-        String[] r = {"", "I", "II", "III", "IV", "V", "VI", "VII", "VIII", "IX", "X"};
-        return v >= 0 && v < r.length ? r[v] : String.valueOf(v);
     }
 }

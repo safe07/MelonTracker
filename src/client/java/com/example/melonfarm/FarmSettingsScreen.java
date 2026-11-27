@@ -63,6 +63,11 @@ public class FarmSettingsScreen extends Screen {
             cfg.goalBarPosition = (cfg.goalBarPosition + 1) % 3;
             b.setMessage(barLabel());
         }).dimensions(left, y, 150, 20).build());
+        y += row;
+        addDrawableChild(ButtonWidget.builder(soundLabel(), b -> {
+            cfg.soundsEnabled = !cfg.soundsEnabled;
+            b.setMessage(soundLabel());
+        }).dimensions(left, y, 150, 20).build());
 
         // ---------------- right column: goals + price ----------------
         y = top + 12;
@@ -135,6 +140,7 @@ public class FarmSettingsScreen extends Screen {
     private Text hudLabel() { return Text.literal("HUD: " + (MelonFarmClient.config.hudVisible ? "On" : "Off")); }
     private Text sideLabel() { return Text.literal("HUD side: " + (MelonFarmClient.config.hudOnLeft ? "Left" : "Right")); }
     private Text compactLabel() { return Text.literal("Compact HUD: " + (MelonFarmClient.config.compact ? "On" : "Off")); }
+    private Text soundLabel() { return Text.literal("Sounds: " + (MelonFarmClient.config.soundsEnabled ? "On" : "Off")); }
     private Text barLabel() {
         String[] names = {"Top", "Lower", "Lowest"};
         return Text.literal("Goal bar: " + names[MelonFarmClient.config.goalBarPosition % 3]);
@@ -143,7 +149,7 @@ public class FarmSettingsScreen extends Screen {
     @Override
     public void render(DrawContext ctx, int mouseX, int mouseY, float delta) {
         super.render(ctx, mouseX, mouseY, delta);
-        ctx.drawCenteredTextWithShadow(textRenderer, title.getString(), width / 2, 12, GOLD);
+        ctx.drawCenteredTextWithShadow(textRenderer, title.getString(), width / 2, 6, GOLD);
 
         // left labels
         ctx.drawTextWithShadow(textRenderer, "Farm area", left, top, WHITE);
@@ -164,7 +170,7 @@ public class FarmSettingsScreen extends Screen {
         ctx.drawTextWithShadow(textRenderer, "Bronze per 64 slices:", right, top + 141, GRAY);
 
         if (!status.isEmpty()) {
-            ctx.drawCenteredTextWithShadow(textRenderer, status, width / 2, height - 40, GREEN);
+            ctx.drawCenteredTextWithShadow(textRenderer, status, width / 2, 18, GREEN);
         }
     }
 

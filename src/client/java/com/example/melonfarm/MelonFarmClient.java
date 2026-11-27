@@ -16,10 +16,15 @@ import net.minecraft.client.option.KeyBinding;
 import net.minecraft.client.sound.PositionedSoundInstance;
 import net.minecraft.client.util.InputUtil;
 import net.minecraft.client.world.ClientWorld;
+import net.minecraft.component.DataComponentTypes;
+import net.minecraft.component.type.ItemEnchantmentsComponent;
+import net.minecraft.enchantment.Enchantments;
 import net.minecraft.entity.player.PlayerInventory;
 import net.minecraft.item.ItemStack;
 import net.minecraft.item.Items;
+import net.minecraft.sound.SoundEvent;
 import net.minecraft.sound.SoundEvents;
+import net.minecraft.text.MutableText;
 import net.minecraft.text.Text;
 import net.minecraft.util.Formatting;
 import net.minecraft.util.Identifier;
@@ -33,10 +38,14 @@ import java.util.TreeMap;
 
 public class MelonFarmClient implements ClientModInitializer {
 
-    public static final long SESSION_TIMEOUT_MS = 5 * 60 * 1000; // reset averages after 5 min away
+    public static final long SESSION_TIMEOUT_MS = 60 * 1000;      // reset averages after 1 min away
     public static final int DAILY_RESET_HOUR = 1;                 // "today" resets at 1:00 AM
     public static final int MAX_AREA_WIDTH = 256;
     public static final int MAX_AREA_HEIGHT = 64;
+
+    public static final int GOLD_COLOR = 0xFFD84A;
+    public static final int SILVER_COLOR = 0xDDDDDD;
+    public static final int BRONZE_COLOR = 0xE08A4A;
 
     public static FarmConfig config;
     public static String serverKey = null;
@@ -44,18 +53,21 @@ public class MelonFarmClient implements ClientModInitializer {
     private static KeyBinding hudKey;
     private static KeyBinding settingsKey;
 
-    // ---- session (resets after 5 min away from the farm) ----
+    // ---- session (resets after 1 min away from the farm) ----
     public static long sessionStart = 0;   // 0 = no session yet
     public static long sessionMelons = 0;
     public static long sessionSlices = 0;
     public static long lastInArea = 0;
     private static long lastMelonBreak = 0;
+    private static boolean lastBreakCounted = false; // was there room for the drops?
+    private static int lastBreakFortune = 0;
     public static boolean inArea = false;
 
     // ---- slice pickup tracking ----
     private static int prevSliceCount = -1;
     public static int slicesInInventory = 0;
     public static boolean inventoryFull = false;
+    private static long lastFullAlert = 0;
 
     // ---- area scan results ----
     public static boolean scanReady = false;
@@ -82,7 +94,7 @@ public class MelonFarmClient implements ClientModInitializer {
 
         ClientTickEvents.END_CLIENT_TICK.register(MelonFarmClient::onTick);
 
-        ClientPlayerBlockBreakEvents.AFTER.register((world, player, pos, state) -> onBlockBroken(pos, state));
+        ClientPlayerBlockBreakEvents.AFTER.register((world, player, pos, state) -> onBlockBroken(player, pos, state));
 
         ClientPlayConnectionEvents.JOIN.register((handler, sender, client) -> {
             serverKey = computeServerKey(client);
@@ -108,7 +120,10 @@ public class MelonFarmClient implements ClientModInitializer {
     /** Data for the server you're on right now, or null if not in a world. */
     public static FarmConfig.ServerData data() {
         if (serverKey == null) return null;
-        return config.server(serverKey);
+        FarmConfig.ServerData d = config.server(serverKey);
+        if (d.layerMax == null) d.layerMax = new HashMap<>();
+        if (d.yieldByFortune == null) d.yieldByFortune = new HashMap<>();
+        return d;
     }
 
     public static boolean hasArea() {
@@ -199,7 +214,7 @@ public class MelonFarmClient implements ClientModInitializer {
             d.timeGoal.progress++;
             if (d.timeGoal.progress >= d.timeGoal.target * 60 * 20) {
                 d.timeGoal.completed = true;
-                celebrate(client, "Time goal reached: " + d.timeGoal.target + " minutes!");
+                goalComplete(client, d.timeGoal.target + " minutes at the farm");
             }
         }
 
@@ -214,46 +229,136 @@ public class MelonFarmClient implements ClientModInitializer {
         }
     }
 
-    private static void onBlockBroken(BlockPos pos, BlockState state) {
+    private static void onBlockBroken(ClientPlayerEntity player, BlockPos pos, BlockState state) {
         if (!state.isOf(Blocks.MELON) || !isInArea(pos)) return;
+        MinecraftClient client = MinecraftClient.getInstance();
         FarmConfig.ServerData d = data();
         long now = System.currentTimeMillis();
+
+        if (inventoryFull) {
+            if (now - lastFullAlert > 3000) {
+                lastFullAlert = now;
+                showTitle(client, Text.literal("Inventory Full!").formatted(Formatting.RED, Formatting.BOLD),
+                        Text.literal("Your melon slices are dropping on the ground").formatted(Formatting.YELLOW));
+                playSound(client, SoundEvents.ENTITY_VILLAGER_NO, 1.0f, 1.0f);
+            }
+        }
+
         if (sessionStart == 0) sessionStart = now;
         lastMelonBreak = now;
         sessionMelons++;
         d.todayMelons++;
         d.lifetimeMelons++;
+
+        // Only learn slices-per-melon from melons whose drops could actually be picked up
+        lastBreakCounted = !inventoryFull;
+        lastBreakFortune = fortuneOf(player.getMainHandStack());
+        if (lastBreakCounted) {
+            long[] y = d.yieldByFortune.computeIfAbsent(String.valueOf(lastBreakFortune), k -> new long[2]);
+            y[0]++;
+        }
         dirty = true;
     }
 
     private static void addSlices(int n) {
+        MinecraftClient client = MinecraftClient.getInstance();
         FarmConfig.ServerData d = data();
+
+        long bronzeBefore = slicesToBronze(d.todaySlices);
         sessionSlices += n;
         d.todaySlices += n;
         d.lifetimeSlices += n;
+        long bronzeAfter = slicesToBronze(d.todaySlices);
+
+        if (lastBreakCounted) {
+            long[] y = d.yieldByFortune.computeIfAbsent(String.valueOf(lastBreakFortune), k -> new long[2]);
+            y[1] += n;
+        }
         dirty = true;
+
+        // Coin milestones (based on today's total)
+        if (bronzeAfter / 4096 > bronzeBefore / 4096) {
+            showTitle(client, Text.literal("+1 Gold!").withColor(GOLD_COLOR).formatted(Formatting.BOLD),
+                    Text.literal("Today: ").formatted(Formatting.GRAY).append(moneyText(bronzeAfter)));
+            playSound(client, SoundEvents.ENTITY_PLAYER_LEVELUP, 0.9f, 1.0f);
+            playSound(client, SoundEvents.ENTITY_FIREWORK_ROCKET_TWINKLE, 1.0f, 0.8f);
+        } else if (bronzeAfter / 64 > bronzeBefore / 64) {
+            if (client.inGameHud != null) {
+                client.inGameHud.setOverlayMessage(Text.literal("+1 Silver  ").withColor(SILVER_COLOR)
+                        .append(Text.literal("(today: ").formatted(Formatting.GRAY))
+                        .append(moneyText(bronzeAfter))
+                        .append(Text.literal(")").formatted(Formatting.GRAY)), false);
+            }
+            playSound(client, SoundEvents.ENTITY_EXPERIENCE_ORB_PICKUP, 1.2f, 0.7f);
+            playSound(client, SoundEvents.ENTITY_PLAYER_LEVELUP, 1.6f, 0.4f);
+        }
 
         if (d.moneyGoal != null && !d.moneyGoal.completed) {
             d.moneyGoal.progress += n;
             if (slicesToBronze(d.moneyGoal.progress) >= d.moneyGoal.target) {
                 d.moneyGoal.completed = true;
-                celebrate(MinecraftClient.getInstance(), "Money goal reached: " + formatMoney(d.moneyGoal.target) + "!");
+                goalComplete(client, "Earned " + formatMoney(d.moneyGoal.target));
             }
         }
     }
 
-    private static void celebrate(MinecraftClient client, String msg) {
+    private static void goalComplete(MinecraftClient client, String what) {
+        showTitle(client, Text.literal("Goal Complete!").formatted(Formatting.GOLD, Formatting.BOLD),
+                Text.literal(what).formatted(Formatting.GREEN));
+        playSound(client, SoundEvents.UI_TOAST_CHALLENGE_COMPLETE, 1.0f, 1.0f);
         if (client.player != null) {
             client.player.sendMessage(Text.literal("[Melon Farm] ").formatted(Formatting.GOLD)
-                    .append(Text.literal(msg).formatted(Formatting.GREEN)), false);
+                    .append(Text.literal("Goal complete: " + what).formatted(Formatting.GREEN)), false);
         }
-        client.getSoundManager().play(PositionedSoundInstance.master(SoundEvents.UI_TOAST_CHALLENGE_COMPLETE, 1.0f));
+    }
+
+    private static void showTitle(MinecraftClient client, Text title, Text subtitle) {
+        if (client.inGameHud == null) return;
+        client.inGameHud.setTitleTicks(5, 40, 15);
+        client.inGameHud.setSubtitle(subtitle);
+        client.inGameHud.setTitle(title);
+    }
+
+    private static void playSound(MinecraftClient client, SoundEvent sound, float pitch, float volume) {
+        if (!config.soundsEnabled) return;
+        client.getSoundManager().play(PositionedSoundInstance.master(sound, pitch, volume));
     }
 
     public static void resetSession() {
         sessionStart = 0;
         sessionMelons = 0;
         sessionSlices = 0;
+    }
+
+    // ---- tool / yield ----
+
+    public static int fortuneOf(ItemStack stack) {
+        ItemEnchantmentsComponent ench = stack.getOrDefault(DataComponentTypes.ENCHANTMENTS, ItemEnchantmentsComponent.DEFAULT);
+        for (var e : ench.getEnchantmentEntries()) {
+            if (e.getKey().matchesKey(Enchantments.FORTUNE)) return e.getIntValue();
+        }
+        return 0;
+    }
+
+    /** Average slices per melon for the tool you're holding: measured once there's enough data, otherwise the vanilla average. */
+    public static double slicesPerMelon() {
+        MinecraftClient client = MinecraftClient.getInstance();
+        FarmConfig.ServerData d = data();
+        int fortune = client.player == null ? 0 : fortuneOf(client.player.getMainHandStack());
+        if (d != null) {
+            long[] y = d.yieldByFortune.get(String.valueOf(fortune));
+            if (y != null && y[0] >= 20 && y[1] > 0) return (double) y[1] / y[0];
+        }
+        double[] vanilla = {5.0, 5.5, 6.0, 6.45};
+        return vanilla[Math.min(Math.max(fortune, 0), 3)];
+    }
+
+    public static boolean slicesPerMelonMeasured() {
+        MinecraftClient client = MinecraftClient.getInstance();
+        FarmConfig.ServerData d = data();
+        if (d == null || client.player == null) return false;
+        long[] y = d.yieldByFortune.get(String.valueOf(fortuneOf(client.player.getMainHandStack())));
+        return y != null && y[0] >= 20 && y[1] > 0;
     }
 
     // ---- area scanning: a few columns per tick so it never lags ----
@@ -308,14 +413,23 @@ public class MelonFarmClient implements ClientModInitializer {
     private static void finishPass() {
         readyMelons = passMelons;
         stemCount = passStems;
+        FarmConfig.ServerData d = data();
         TreeMap<Integer, Integer> layers = new TreeMap<>();
         for (Map.Entry<Integer, Integer> e : passFarmlandByY.entrySet()) {
-            if (e.getValue() >= 10) layers.put(e.getKey(), passMelonsByY.getOrDefault(e.getKey(), 0));
+            if (e.getValue() < 10) continue;
+            int ready = passMelonsByY.getOrDefault(e.getKey(), 0);
+            layers.put(e.getKey(), ready);
+            if (d != null) {
+                String k = String.valueOf(e.getKey());
+                if (ready > d.layerMax.getOrDefault(k, 0)) {
+                    d.layerMax.put(k, ready);
+                    dirty = true;
+                }
+            }
         }
         layerMelons = layers;
         scanReady = true;
 
-        FarmConfig.ServerData d = data();
         if (d != null && stemCount > d.bestStemCount) {
             d.bestStemCount = stemCount;
             dirty = true;
@@ -340,6 +454,7 @@ public class MelonFarmClient implements ClientModInitializer {
         }
         if (which == 1) d.corner1 = c; else d.corner2 = c;
         d.bestStemCount = 0;
+        d.layerMax.clear();
         resetScan();
         config.save();
         return "Corner " + which + " set to " + c[0] + ", " + c[1] + ", " + c[2];
@@ -351,6 +466,7 @@ public class MelonFarmClient implements ClientModInitializer {
         d.corner1 = null;
         d.corner2 = null;
         d.bestStemCount = 0;
+        d.layerMax.clear();
         resetScan();
         config.save();
     }
@@ -372,14 +488,27 @@ public class MelonFarmClient implements ClientModInitializer {
         return (bronze * 64 + rate - 1) / rate;
     }
 
+    /** Plain text money, e.g. "1g 5s 12b". */
     public static String formatMoney(long bronze) {
         long gold = bronze / 4096;
         long silver = (bronze / 64) % 64;
         long b = bronze % 64;
         StringBuilder sb = new StringBuilder();
-        if (gold > 0) sb.append(gold).append("G ");
-        if (gold > 0 || silver > 0) sb.append(silver).append("S ");
-        sb.append(b).append("B");
+        if (gold > 0) sb.append(gold).append("g ");
+        if (gold > 0 || silver > 0) sb.append(silver).append("s ");
+        sb.append(b).append("b");
         return sb.toString();
+    }
+
+    /** Colored money: gold in yellow, silver in white-gray, bronze in copper. */
+    public static MutableText moneyText(long bronze) {
+        long gold = bronze / 4096;
+        long silver = (bronze / 64) % 64;
+        long b = bronze % 64;
+        MutableText t = Text.empty();
+        if (gold > 0) t.append(Text.literal(gold + "g ").withColor(GOLD_COLOR));
+        if (gold > 0 || silver > 0) t.append(Text.literal(silver + "s ").withColor(SILVER_COLOR));
+        t.append(Text.literal(b + "b").withColor(BRONZE_COLOR));
+        return t;
     }
 }
